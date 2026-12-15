@@ -1,113 +1,67 @@
-document.addEventListener('DOMContentLoaded', function() {
-  // Set current year in footer
-  document.getElementById('year').textContent = new Date().getFullYear();
-  
-  // Initialize the scroll reveal effect
-  initScrollReveal();
-  
-  // Initialize the publications fetch
-  fetchPublications();
-});
+const SITE_AUTHOR = 'Christos Balaktsis';
+
+document.getElementById('year').textContent = new Date().getFullYear();
+loadPublications();
 
 /**
- * Initialize scroll reveal animations
+ * Render publications.json, which the fetch-publications workflow keeps updated.
  */
-function initScrollReveal() {
-  // Fade in header elements with a delay
-  const fadeInElements = document.querySelectorAll('.fade-in');
-  fadeInElements.forEach((el, index) => {
-    el.style.animationDelay = `${0.2 * index}s`;
-  });
-  
-  // Reveal sections when scrolled into view
-  const sections = document.querySelectorAll('.section-fade');
-  
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        entry.target.classList.add('visible');
-        observer.unobserve(entry.target);
-      }
-    });
-  }, {
-    threshold: 0.15
-  });
-  
-  sections.forEach(section => {
-    observer.observe(section);
-  });
+async function loadPublications() {
+  const container = document.querySelector('.publications-list');
+
+  try {
+    const response = await fetch('publications.json');
+    if (!response.ok) {
+      throw new Error(`publications.json: HTTP ${response.status}`);
+    }
+    const { publications } = await response.json();
+
+    // Newest first, then by title
+    publications.sort((a, b) => b.year - a.year || a.title.localeCompare(b.title));
+
+    const years = [...new Set(publications.map(pub => pub.year))];
+    container.replaceChildren(...years.map(year =>
+      renderYear(year, publications.filter(pub => pub.year === year))
+    ));
+  } catch (error) {
+    console.error('Error loading publications:', error);
+    container.querySelector('.publications-status').textContent =
+      'Publications could not be loaded. Please see the Google Scholar profile linked above.';
+  }
 }
 
-/**
- * Fetch publications from Google Scholar API
- * Using Serpapi's publicly available Google Scholar API
- */
-function fetchPublications() {
-  const scholarId = 'SC5NdrAAAAAJ';
-  const publicationsContainer = document.querySelector('.publications-list');
-  const loadingElement = document.querySelector('.publications-loading');
-  const errorElement = document.querySelector('.publications-error');
-  const fallbackElement = document.querySelector('.publications-fallback');
-  
-  // For GitHub Pages, we'll use a pre-generated JSON file approach instead of direct API calls
-  // This simulates fetching from an API but actually uses local data that you would update periodically
-  
-  // In a real implementation, you'd have a GitHub Action workflow that periodically:
-  // 1. Fetches data from Google Scholar 
-  // 2. Generates a publications.json file
-  // 3. Commits it to your repository
-  
-  // Use our local publications.json file
-  const publicationsUrl = 'publications.json';
-  
-  fetch(publicationsUrl)
-    .then(response => {
-      if (!response.ok) {
-        throw new Error('Network response was not ok');
-      }
-      return response.json();
-    })
-    .then(data => {
-      // Process the publications from our JSON file
-      const publications = data.publications || [];
-      
-      if (publications.length === 0) {
-        throw new Error('No publications found');
-      }
-      
-      // Clear loading indicator
-      loadingElement.style.display = 'none';
-      
-      // Sort publications by year (descending) and title (ascending)
-      const sortedPublications = publications.sort((a, b) => {
-        // First sort by year descending
-        if (b.year !== a.year) {
-          return b.year - a.year;
-        }
-        // If years are equal, sort by title ascending
-        return a.title.localeCompare(b.title);
-      });
+function renderYear(year, publications) {
+  const group = element('div', 'publication-year');
+  const list = element('ul');
+  list.append(...publications.map(renderPublication));
+  group.append(element('h3', '', year || 'Undated'), list);
+  return group;
+}
 
-      // Process each publication
-      sortedPublications.forEach(pub => {
-        const publicationEl = document.createElement('div');
-        publicationEl.className = 'publication';
-        publicationEl.innerHTML = `
-          <p class="publication-title">${pub.title}</p>
-          <p class="publication-authors">${pub.authors}</p>
-          <p class="publication-venue">${pub.venue} ${pub.year ? '(' + pub.year + ')' : ''}</p>
-          <a href="${pub.link}" target="_blank">View Publication</a>
-        `;
-        
-        publicationsContainer.appendChild(publicationEl);
-      });
-    })
-    .catch(error => {
-      console.error('Error fetching publications:', error);
-      
-      // Show fallback content instead
-      loadingElement.style.display = 'none';
-      errorElement.style.display = 'block';
-      fallbackElement.style.display = 'grid';
-    });
+function renderPublication(pub) {
+  const item = element('li', 'publication');
+
+  const title = element('p', 'publication-title');
+  const link = element('a', '', pub.title);
+  link.href = pub.link;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  title.append(link);
+
+  const authors = element('p', 'publication-authors');
+  pub.authors.split(', ').forEach((name, index) => {
+    if (index > 0) authors.append(', ');
+    authors.append(name === SITE_AUTHOR ? element('strong', '', name) : name);
+  });
+
+  item.append(title, authors);
+  if (pub.venue) item.append(element('p', 'publication-venue', pub.venue));
+  return item;
+}
+
+function element(tag, className = '', text = '') {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  el.textContent = text;
+  return el;
 }
