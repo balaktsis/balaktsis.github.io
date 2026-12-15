@@ -1,9 +1,9 @@
 name: Fetch Publications
 
 on:
-  #schedule:
-    # Run weekly on Monday at midnight
-   # - cron: '0 0 * * 1'
+  # Run weekly on Monday at midnight UTC.
+  schedule:
+    - cron: '0 0 * * 1'
   workflow_dispatch: # Allow manual triggering
 
 # Required permissions for pushing changes to the repository
@@ -34,7 +34,7 @@ jobs:
         timeout-minutes: 5  # Set a 5-minute timeout
         run: |
           echo "Starting publication fetch..."
-          timeout 300 python3 .github/scripts/fetch_publications.py || echo "Script timed out or failed, continuing with default publications"
+          timeout 300 python3 .github/scripts/fetch_publications.py
           echo "Publication fetch completed"
         
       - name: Commit and push if changed
