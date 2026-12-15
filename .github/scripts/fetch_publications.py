@@ -1,199 +1,131 @@
 #!/usr/bin/env python3
+"""Add new Google Scholar publications to publications.json.
+
+Existing entries are never changed or removed, so manual edits are safe. If
+Scholar can't be read, the script exits non-zero and leaves the file untouched.
+"""
 import json
-import os
-import time
+import re
 import sys
-from scholarly import scholarly
-import random
-from functools import wraps
-from typing import Optional, Any
-import signal
 import unicodedata
+from pathlib import Path
+from urllib.parse import urljoin
 
-# Ensure output is flushed immediately
-sys.stdout.reconfigure(line_buffering=True)
+import requests
+from bs4 import BeautifulSoup
 
-class TimeoutError(Exception):
-    pass
-
-def timeout_handler(signum, frame):
-    print("TIMEOUT: Operation timed out!")
-    sys.stdout.flush()
-    raise TimeoutError("Operation timed out")
-
-def with_timeout(seconds: int):
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            print(f"Setting timeout for {seconds} seconds...")
-            sys.stdout.flush()
-            signal.signal(signal.SIGALRM, timeout_handler)
-            signal.alarm(seconds)
-            try:
-                result = func(*args, **kwargs)
-                print(f"Operation completed within {seconds} seconds")
-                sys.stdout.flush()
-            finally:
-                signal.alarm(0)
-            return result
-        return wrapper
-    return decorator
-
-# Default publications that should always be included
-DEFAULT_PUBLICATIONS = [{
-    "title": "Determination of activity duration in business process mining",
-    "authors": "Christos Balaktsis",
-    "venue": "Bachelor Thesis, Aristotle University of Thessaloniki",
-    "year": 2024,
-    "link": "https://ikee.lib.auth.gr/record/358500"
-}]
-
-def contains_greek(text: str) -> bool:
-    """Check if the text contains any Greek characters."""
-    for char in text:
-        if unicodedata.name(char, '').startswith('GREEK'):
-            return True
-    return False
-
-# Your Google Scholar ID
 SCHOLAR_ID = "SC5NdrAAAAAJ"
+SCHOLAR_URL = "https://scholar.google.com/citations"
+OPENALEX_URL = "https://api.openalex.org/works"
+PUBLICATIONS_FILE = Path(__file__).resolve().parents[2] / "publications.json"
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+)
 
 
+def normalize(title):
+    """Reduce a title to letters and digits, so case/punctuation don't matter."""
+    return "".join(c for c in title.casefold() if c.isalnum())
 
 
-@with_timeout(180)  # 3-minute timeout for the entire operation
-def fetch_publications():
+def contains_greek(text):
+    return any(unicodedata.name(c, "").startswith("GREEK") for c in text)
+
+
+def fetch_scholar():
+    """Read the profile's list page.
+
+    The per-paper detail pages redirect automated clients, so they aren't used.
+    """
+    response = requests.get(
+        SCHOLAR_URL,
+        params={"user": SCHOLAR_ID, "hl": "en", "sortby": "pubdate", "pagesize": 100},
+        headers={"User-Agent": USER_AGENT},
+        timeout=30,
+    )
+    response.raise_for_status()
+
     publications = []
-    print("=== STARTING FETCH PUBLICATIONS ===")
-    sys.stdout.flush()
-    
-    # Always ensure we save the default publications no matter what
-    print("Ensuring default publications are available...")
-    with open('publications.json', 'w', encoding='utf-8') as f:
-        json.dump({'publications': DEFAULT_PUBLICATIONS}, f, ensure_ascii=False, indent=2)
-    print("Default publications saved successfully")
-    sys.stdout.flush()
-    
-    try:
-        print("Attempting to fetch from Google Scholar...")
-        sys.stdout.flush()
-        
-        # Get author data with retries
-        print(f"Searching for author with ID: {SCHOLAR_ID}")
-        sys.stdout.flush()
-        author = scholarly.search_author_id(SCHOLAR_ID)
-        if not author:
-            raise ValueError(f"Could not find author with ID: {SCHOLAR_ID}")
-            
-        print("Found author, fetching publications...")
-        sys.stdout.flush()
-        if not author:
-            raise ValueError(f"Could not find author with ID: {SCHOLAR_ID}")
-            
-        print("Found author, fetching publications...")
-        scholarly.fill(author, sections=['publications'])
-        
-        if not author.get('publications'):
-            raise ValueError("No publications found in author data")
-                    
-        new_publications = []
-        for i, pub in enumerate(author['publications'], 1):
-            try:
-                print(f"Fetching details for publication {i}...")
-                
-                # Verify we have the basic publication data
-                if not pub.get('bib'):
-                    print(f"Warning: Publication {i} has no bibliographic data, skipping")
-                    continue
+    for row in BeautifulSoup(response.text, "html.parser").select("tr.gsc_a_tr"):
+        title = row.select_one("a.gsc_a_at")
+        if title is None:
+            continue
+        authors, venue = [div.get_text() for div in row.select(".gs_gray")][:2]
+        year = row.select_one(".gsc_a_y").get_text(strip=True)
+        publications.append({
+            "title": title.get_text(strip=True),
+            "authors": authors,
+            # "Process Science 2 (1), 6, 2025" -> "Process Science"
+            "venue": re.sub(r"\s+\d+(\s*\(.*?\))?$", "", venue.split(",")[0]).strip(),
+            "year": int(year) if year.isdigit() else "",
+            "link": urljoin(SCHOLAR_URL, title["href"]),
+        })
 
-                # Add timeout to each publication fetch
-                with_timeout(30)(scholarly.fill)(pub)    
-                # Get venue with better fallbacks
-                bib = pub.get('bib', {})
-                # For conference papers, prioritize conference name over publisher
-                venue = (bib.get('journal', '') or 
-                        bib.get('conference', '') or  # Add conference field
-                        bib.get('citation', '') or
-                        bib.get('booktitle', '') or  # Add booktitle field which often contains conference name
-                        bib.get('venue', '') or 
-                        bib.get('book', '') or
-                        bib.get('container', '') or  # Add container field
-                        bib.get('publisher', ''))
-                
-                if venue:
-                    venue = venue.replace('\n', ' ').strip().split(',')[0]
-                
-                # Format authors by replacing 'and' with commas
-                authors = bib.get('author', '')
-                if authors:
-                    authors = authors.replace(' and ', ', ')
-                
-                pub_data = {
-                    'title': bib.get('title', ''),
-                    'authors': authors,
-                    'venue': venue,
-                    'year': bib.get('pub_year', ''),
-                    'link': pub.get('pub_url', '')
-                }
-                
-                # Only add publications that have a title and are not in Greek
-                if pub_data['title']:
-                    if contains_greek(pub_data['title']):
-                        print(f"Skipping publication {i} as it contains Greek characters: {pub_data['title'][:50]}...")
-                    else:
-                        new_publications.append(pub_data)
-                        print(f"Successfully processed publication: {pub_data['title'][:50]}...")
-                else:
-                    print(f"Warning: Publication {i} has no title, skipping")
-            except (TimeoutError, Exception) as e:
-                print(f"Warning: Failed to fetch publication {i} details: {str(e)}")
-                continue
-        
-        # Start with default publications
-        final_publications = DEFAULT_PUBLICATIONS.copy()
-        
-        # Add any new publications that aren't in the defaults
-        default_titles = {pub['title'] for pub in DEFAULT_PUBLICATIONS}
-        for pub in new_publications:
-            if pub['title'] not in default_titles:
-                final_publications.append(pub)
-        
-        # Always save the combined publications
-        with open('publications.json', 'w', encoding='utf-8') as f:
-            json.dump({'publications': final_publications}, f, ensure_ascii=False, indent=2)
-        print(f"Successfully saved {len(final_publications)} publications "
-              f"({len(DEFAULT_PUBLICATIONS)} default + {len(final_publications) - len(DEFAULT_PUBLICATIONS)} fetched)")
-            
-    except TimeoutError:
-        print("Operation timed out. Saving default publications.")
-        with open('publications.json', 'w', encoding='utf-8') as f:
-            json.dump({'publications': DEFAULT_PUBLICATIONS}, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"Error fetching from Google Scholar: {str(e)}")
-        print("Saving default publications.")
-        with open('publications.json', 'w', encoding='utf-8') as f:
-            json.dump({'publications': DEFAULT_PUBLICATIONS}, f, ensure_ascii=False, indent=2)
-    
-    print(f"Final publication count complete.")
-    sys.stdout.flush()
+    if not publications:
+        raise RuntimeError("No publications on the Scholar page (blocked or layout changed)")
+    return publications
+
+
+def add_details(pub):
+    """Fill in full author names, DOI link and missing venue from OpenAlex."""
+    try:
+        response = requests.get(
+            OPENALEX_URL,
+            params={"search": re.sub(r"[^\w\s-]", " ", pub["title"]), "per-page": 10},
+            timeout=30,
+        )
+        response.raise_for_status()
+        matches = [
+            work for work in response.json()["results"]
+            if normalize(work.get("title") or "") == normalize(pub["title"])
+        ]
+    except (requests.RequestException, ValueError, KeyError) as e:
+        print(f"  OpenAlex lookup failed, using Scholar data only: {e}")
+        return pub
+    if not matches:
+        print("  Not in OpenAlex, using Scholar data only")
+        return pub
+
+    # Prefer the published version over a preprint of the same paper.
+    work = min(matches, key=lambda w: w.get("type") == "preprint")
+    authors = ", ".join(a["author"]["display_name"] for a in work.get("authorships", []))
+    source = (work.get("primary_location") or {}).get("source") or {}
+    return {
+        **pub,
+        "authors": authors or pub["authors"],
+        "venue": pub["venue"] or source.get("display_name") or "",
+        "year": pub["year"] or work.get("publication_year") or "",
+        "link": work.get("doi") or pub["link"],
+    }
+
+
+def main():
+    data = json.loads(PUBLICATIONS_FILE.read_text(encoding="utf-8"))
+    known = {normalize(pub["title"]) for pub in data["publications"]}
+
+    scholar = fetch_scholar()
+    print(f"Found {len(scholar)} publications on Google Scholar")
+
+    added = 0
+    for pub in scholar:
+        key = normalize(pub["title"])
+        if key in known or contains_greek(pub["title"]):
+            continue
+        print(f"New: {pub['title']}")
+        data["publications"].append(add_details(pub))
+        known.add(key)
+        added += 1
+
+    if added:
+        PUBLICATIONS_FILE.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+    print(f"Added {added} new publication(s)")
+
 
 if __name__ == "__main__":
-    print("Starting publication fetch script...")
-    sys.stdout.flush()
-    try: 
-        fetch_publications()
-        print("Script completed successfully!")
-        sys.stdout.flush()
+    try:
+        main()
     except Exception as e:
-        print(f"Fatal error during fetch: {str(e)}")
-        print("Saving default publications as fallback...")
-        sys.stdout.flush()
-        try:
-            with open('publications.json', 'w', encoding='utf-8') as f:
-                json.dump({'publications': DEFAULT_PUBLICATIONS}, f, ensure_ascii=False, indent=2)
-            print(f"Saved {len(DEFAULT_PUBLICATIONS)} default publications")
-            sys.stdout.flush()
-        except Exception as save_error:
-            print(f"Error saving default publications: {str(save_error)}")
-            sys.stdout.flush()
-            exit(1)
+        sys.exit(f"Fetch failed, publications.json left unchanged: {e}")

@@ -27,6 +27,13 @@
       "venue": "Information Systems",
       "year": 2026,
       "link": "https://doi.org/10.1016/j.is.2026.102725"
+    },
+    {
+      "title": "Workload-Adaptive Multiperspective Indexing for Attribute-Aware Queries over Evolving Sequence Databases",
+      "authors": "Christos Balaktsis, Neron Michail Panagiotopoulos, Anastasios Gounaris, Ioannis Mavroudopoulos, Antonis Panagiotis Liarokapis, John Paparrizos",
+      "venue": "Research Square",
+      "year": 2026,
+      "link": "https://doi.org/10.21203/rs.3.rs-11638172/v1"
     }
   ]
 }
